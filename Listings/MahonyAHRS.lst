@@ -1,0 +1,262 @@
+C251 COMPILER V5.60.0,  MahonyAHRS                                                         02/07/26  00:26:30  PAGE 1   
+
+
+C251 COMPILER V5.60.0, COMPILATION OF MODULE MahonyAHRS
+OBJECT MODULE PLACED IN .\Objects\MahonyAHRS.obj
+COMPILER INVOKED BY: C:\Keil_v5\C251\BIN\C251.EXE Sources\MahonyAHRS.c XSMALL BROWSE INCDIR(.\Sources\inc) DEBUG PRINT(.
+                    -\Listings\MahonyAHRS.lst) TABS(2) OBJECT(.\Objects\MahonyAHRS.obj) 
+
+stmt  level    source
+
+    1          //=====================================================================================================
+    2          // MahonyAHRS.c
+    3          //=====================================================================================================
+    4          //
+    5          // Madgwick's implementation of Mayhony's AHRS algorithm.
+    6          // See: http://www.x-io.co.uk/node/8#open_source_ahrs_and_imu_algorithms
+    7          //
+    8          // Date     Author      Notes
+    9          // 29/09/2011 SOH Madgwick    Initial release
+   10          // 02/10/2011 SOH Madgwick  Optimised for reduced CPU load
+   11          //
+   12          //=====================================================================================================
+   13          
+   14          //---------------------------------------------------------------------------------------------------
+   15          // Header files
+   16          
+   17          #include "config.h"
+   18          #include <math.h>
+   19          
+   20          //---------------------------------------------------------------------------------------------------
+   21          // Definitions
+   22          // TFPU 硬件支持单精度浮点开方和除法，比软件快速逆平方根算法更快更精确
+   23          #define invSqrt(x)  (1.0f / sqrt(x))
+   24          #define sampleFreq  1000.0f     // sample frequency in Hz (匹配MPU6050 1kHz采样率)
+   25          #define twoKpDef  (2.0f * 1.0f) // 2 * proportional gain
+   26          #define twoKiDef  (2.0f * 0.005f) // 2 * integral gain
+   27          
+   28          //---------------------------------------------------------------------------------------------------
+   29          // Variable definitions
+   30          
+   31          volatile float twoKp = twoKpDef;                      // 2 * proportional gain (Kp)
+   32          volatile float twoKi = twoKiDef;                      // 2 * integral gain (Ki)
+   33          volatile float q_current[4] = {1.0f, 0.0f, 0.0f, 0.0f};         // quaternion of sensor frame relative to aux
+             -iliary frame
+   34          volatile float integralFBx = 0.0f,  integralFBy = 0.0f, integralFBz = 0.0f; // integral error terms scale
+             -d by Ki
+   35          
+   36          //====================================================================================================
+   37          // Functions
+   38          
+   39          //---------------------------------------------------------------------------------------------------
+   40          // AHRS algorithm update
+   41          /*
+   42          void MahonyAHRSupdate(float gx, float gy, float gz, float ax, float ay, float az, float mx, float my, flo
+             -at mz) {
+   43            float recipNorm;
+   44              float q0q0, q0q1, q0q2, q0q3, q1q1, q1q2, q1q3, q2q2, q2q3, q3q3;  
+   45            float hx, hy, bx, bz;
+   46            float halfvx, halfvy, halfvz, halfwx, halfwy, halfwz;
+   47            float halfex, halfey, halfez;
+   48            float qa, qb, qc;
+   49          
+   50            // Use IMU algorithm if magnetometer measurement invalid (avoids NaN in magnetometer normalisation)
+   51            if((mx == 0.0f) && (my == 0.0f) && (mz == 0.0f)) {
+   52              MahonyAHRSupdateIMU(gx, gy, gz, ax, ay, az);
+   53              return;
+   54            }
+   55          
+C251 COMPILER V5.60.0,  MahonyAHRS                                                         02/07/26  00:26:30  PAGE 2   
+
+   56            // Compute feedback only if accelerometer measurement valid (avoids NaN in accelerometer normalisation)
+   57            if(!((ax == 0.0f) && (ay == 0.0f) && (az == 0.0f))) {
+   58          
+   59              // Normalise accelerometer measurement
+   60              recipNorm = invSqrt(ax * ax + ay * ay + az * az);
+   61              ax *= recipNorm;
+   62              ay *= recipNorm;
+   63              az *= recipNorm;     
+   64          
+   65              // Normalise magnetometer measurement
+   66              recipNorm = invSqrt(mx * mx + my * my + mz * mz);
+   67              mx *= recipNorm;
+   68              my *= recipNorm;
+   69              mz *= recipNorm;   
+   70          
+   71                  // Auxiliary variables to avoid repeated arithmetic
+   72                  q0q0 = q0 * q0;
+   73                  q0q1 = q0 * q1;
+   74                  q0q2 = q0 * q2;
+   75                  q0q3 = q0 * q3;
+   76                  q1q1 = q1 * q1;
+   77                  q1q2 = q1 * q2;
+   78                  q1q3 = q1 * q3;
+   79                  q2q2 = q2 * q2;
+   80                  q2q3 = q2 * q3;
+   81                  q3q3 = q3 * q3;   
+   82          
+   83                  // Reference direction of Earth's magnetic field
+   84                  hx = 2.0f * (mx * (0.5f - q2q2 - q3q3) + my * (q1q2 - q0q3) + mz * (q1q3 + q0q2));
+   85                  hy = 2.0f * (mx * (q1q2 + q0q3) + my * (0.5f - q1q1 - q3q3) + mz * (q2q3 - q0q1));
+   86                  bx = sqrtf(hx * hx + hy * hy);
+   87                  bz = 2.0f * (mx * (q1q3 - q0q2) + my * (q2q3 + q0q1) + mz * (0.5f - q1q1 - q2q2));
+   88          
+   89              // Estimated direction of gravity and magnetic field
+   90              halfvx = q1q3 - q0q2;
+   91              halfvy = q0q1 + q2q3;
+   92              halfvz = q0q0 - 0.5f + q3q3;
+   93                  halfwx = bx * (0.5f - q2q2 - q3q3) + bz * (q1q3 - q0q2);
+   94                  halfwy = bx * (q1q2 - q0q3) + bz * (q0q1 + q2q3);
+   95                  halfwz = bx * (q0q2 + q1q3) + bz * (0.5f - q1q1 - q2q2);  
+   96            
+   97              // Error is sum of cross product between estimated direction and measured direction of field vectors
+   98              halfex = (ay * halfvz - az * halfvy) + (my * halfwz - mz * halfwy);
+   99              halfey = (az * halfvx - ax * halfvz) + (mz * halfwx - mx * halfwz);
+  100              halfez = (ax * halfvy - ay * halfvx) + (mx * halfwy - my * halfwx);
+  101          
+  102              // Compute and apply integral feedback if enabled
+  103              if(twoKi > 0.0f) {
+  104                integralFBx += twoKi * halfex * (1.0f / sampleFreq);  // integral error scaled by Ki
+  105                integralFBy += twoKi * halfey * (1.0f / sampleFreq);
+  106                integralFBz += twoKi * halfez * (1.0f / sampleFreq);
+  107                gx += integralFBx;  // apply integral feedback
+  108                gy += integralFBy;
+  109                gz += integralFBz;
+  110              }
+  111              else {
+  112                integralFBx = 0.0f; // prevent integral windup
+  113                integralFBy = 0.0f;
+  114                integralFBz = 0.0f;
+  115              }
+  116          
+  117              // Apply proportional feedback
+  118              gx += twoKp * halfex;
+  119              gy += twoKp * halfey;
+  120              gz += twoKp * halfez;
+  121            }
+C251 COMPILER V5.60.0,  MahonyAHRS                                                         02/07/26  00:26:30  PAGE 3   
+
+  122            
+  123            // Integrate rate of change of quaternion
+  124            gx *= (0.5f * (1.0f / sampleFreq));   // pre-multiply common factors
+  125            gy *= (0.5f * (1.0f / sampleFreq));
+  126            gz *= (0.5f * (1.0f / sampleFreq));
+  127            qa = q0;
+  128            qb = q1;
+  129            qc = q2;
+  130            q0 += (-qb * gx - qc * gy - q3 * gz);
+  131            q1 += (qa * gx + qc * gz - q3 * gy);
+  132            q2 += (qa * gy - qb * gz + q3 * gx);
+  133            q3 += (qa * gz + qb * gy - qc * gx); 
+  134            
+  135            // Normalise quaternion
+  136            recipNorm = invSqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+  137            q0 *= recipNorm;
+  138            q1 *= recipNorm;
+  139            q2 *= recipNorm;
+  140            q3 *= recipNorm;
+  141          }
+  142          */
+  143          //---------------------------------------------------------------------------------------------------
+  144          // IMU algorithm update
+  145          
+  146          void MahonyAHRSupdateIMU(float gx, float gy, float gz, float ax, float ay, float az) 
+  147          {
+  148   1        float recipNorm;
+  149   1        float halfvx, halfvy, halfvz;
+  150   1        float halfex, halfey, halfez;
+  151   1        float qa, qb, qc;
+  152   1      
+  153   1        // Compute feedback only if accelerometer measurement valid (avoids NaN in accelerometer normalisation)
+  154   1        if(!((ax == 0.0f) && (ay == 0.0f) && (az == 0.0f))) {
+  155   2      
+  156   2          // Normalise accelerometer measurement
+  157   2          recipNorm = invSqrt(ax * ax + ay * ay + az * az);
+  158   2          ax *= recipNorm;
+  159   2          ay *= recipNorm;
+  160   2          az *= recipNorm;        
+  161   2      
+  162   2          // Estimated direction of gravity and vector perpendicular to magnetic flux
+  163   2          halfvx = q_current[1] * q_current[3] - q_current[0] * q_current[2];
+  164   2          halfvy = q_current[0] * q_current[1] + q_current[2] * q_current[3];
+  165   2          halfvz = q_current[0] * q_current[0] - 0.5f + q_current[3] * q_current[3];
+  166   2        
+  167   2          // Error is sum of cross product between estimated and measured direction of gravity
+  168   2          halfex = (ay * halfvz - az * halfvy);
+  169   2          halfey = (az * halfvx - ax * halfvz);
+  170   2          halfez = (ax * halfvy - ay * halfvx);
+  171   2      
+  172   2          // Compute and apply integral feedback if enabled
+  173   2          if(twoKi > 0.0f) {
+  174   3            integralFBx += twoKi * halfex * (1.0f / sampleFreq);  // integral error scaled by Ki
+  175   3            integralFBy += twoKi * halfey * (1.0f / sampleFreq);
+  176   3            integralFBz += twoKi * halfez * (1.0f / sampleFreq);
+  177   3            gx += integralFBx;  // apply integral feedback
+  178   3            gy += integralFBy;
+  179   3            gz += integralFBz;
+  180   3          }
+  181   2          else {
+  182   3            integralFBx = 0.0f; // prevent integral windup
+  183   3            integralFBy = 0.0f;
+  184   3            integralFBz = 0.0f;
+  185   3          }
+  186   2      
+  187   2          // Apply proportional feedback
+C251 COMPILER V5.60.0,  MahonyAHRS                                                         02/07/26  00:26:30  PAGE 4   
+
+  188   2          gx += twoKp * halfex;
+  189   2          gy += twoKp * halfey;
+  190   2          gz += twoKp * halfez;
+  191   2        }
+  192   1        
+  193   1        // Integrate rate of change of quaternion
+  194   1        gx *= (0.5f * (1.0f / sampleFreq));   // pre-multiply common factors
+  195   1        gy *= (0.5f * (1.0f / sampleFreq));
+  196   1        gz *= (0.5f * (1.0f / sampleFreq));
+  197   1        qa = q_current[0];
+  198   1        qb = q_current[1];
+  199   1        qc = q_current[2];
+  200   1        q_current[0] += (-qb * gx - qc * gy - q_current[3] * gz);
+  201   1        q_current[1] += (qa * gx + qc * gz - q_current[3] * gy);
+  202   1        q_current[2] += (qa * gy - qb * gz + q_current[3] * gx);
+  203   1        q_current[3] += (qa * gz + qb * gy - qc * gx); 
+  204   1        
+  205   1        // Normalise quaternion
+  206   1        recipNorm = invSqrt(q_current[0] * q_current[0] + q_current[1] * q_current[1] + q_current[2] * q_current
+             -[2] + q_current[3] * q_current[3]);
+  207   1        q_current[0] *= recipNorm;
+  208   1        q_current[1] *= recipNorm;
+  209   1        q_current[2] *= recipNorm;
+  210   1        q_current[3] *= recipNorm;
+  211   1      }
+  212          
+  213          
+  214          
+  215          
+  216          //====================================================================================================
+  217          // END OF CODE
+  218          //====================================================================================================
+
+
+Module Information          Static   Overlayable
+------------------------------------------------
+  code size            =       946     ------
+  ecode size           =    ------     ------
+  data size            =    ------     ------
+  idata size           =    ------     ------
+  pdata size           =    ------     ------
+  xdata size           =    ------     ------
+  xdata-const size     =    ------     ------
+  edata size           =        36         28
+  bit size             =    ------     ------
+  ebit size            =    ------     ------
+  bitaddressable size  =    ------     ------
+  ebitaddressable size =    ------     ------
+  far data size        =    ------     ------
+  huge data size       =    ------     ------
+  const size           =    ------     ------
+  hconst size          =        60     ------
+End of Module Information.
+
+
+C251 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

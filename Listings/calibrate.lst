@@ -1,0 +1,156 @@
+C251 COMPILER V5.60.0,  calibrate                                                          02/07/26  00:26:30  PAGE 1   
+
+
+C251 COMPILER V5.60.0, COMPILATION OF MODULE calibrate
+OBJECT MODULE PLACED IN .\Objects\calibrate.obj
+COMPILER INVOKED BY: C:\Keil_v5\C251\BIN\C251.EXE Sources\calibrate.c XSMALL BROWSE INCDIR(.\Sources\inc) DEBUG PRINT(.\
+                    -Listings\calibrate.lst) TABS(2) OBJECT(.\Objects\calibrate.obj) 
+
+stmt  level    source
+
+    1          #include "config.h"
+    2          ////////////////////////////////////////
+    3          // MPU6050 零偏校准函数（静止放置）
+    4          // 算法: 两遍扫描 + Welford在线统计 + 3σ异常值剔除
+    5          // 返回: TRUE=校准成功, FALSE=校准失败
+    6          ////////////////////////////////////////
+    7          BOOL gyro_calibrate()
+    8          {
+    9   1          MPU6050_Data_raw raw;
+   10   1          uint16_t i;
+   11   1          uint16_t accepted;
+   12   1          uint8_t  axis;
+   13   1          uint8_t xdata *pData;
+   14   1          
+   15   1          // 第一遍统计量（Welford在线算法）
+   16   1          float gyro_mean[3] = {0.0f, 0.0f, 0.0f};    // 三轴陀螺仪均值
+   17   1          float gyro_M2[3]   = {0.0f, 0.0f, 0.0f};    // 三轴陀螺仪方差累加量
+   18   1          float gyro_std[3];  // 三轴陀螺仪标准差
+   19   1          float delta, delta2;    // 临时变量用于Welford算法计算
+   20   1          
+   21   1          // 第二遍累加量
+   22   1          float gyro_final_sum[3] = {0.0f, 0.0f, 0.0f};   // 三轴陀螺仪有效样本累加和
+   23   1          float accel_final_sum[3] = {0.0f, 0.0f, 0.0f};  // 三轴加速度计有效样本累加和
+   24   1          
+   25   1          // ---- 阶段0: 丢弃预热瞬态样本 ----
+   26   1          for (i = 0; i < GYRO_DISCARD_SAMPLES; i++)
+   27   1          {
+   28   2              pData = I2C_DMA_ZeroCopyGetMPU6050(ACCEL_XOUT_H, 14);
+   29   2              if (pData != NULL)
+   30   2              {
+   31   3                  I2C_DMA_ReleaseReadBuf();
+   32   3              }
+   33   2          }
+   34   1          //丢弃200个样本后，等待1s以确保稳定
+   35   1          delay_ms(1000);
+   36   1          // ---- 阶段1: Welford在线均值与方差 (一次遍历) ----
+   37   1          for (i = 0; i < GYRO_CAL_SAMPLES; i++)
+   38   1          {
+   39   2              pData = I2C_DMA_ZeroCopyGetMPU6050(ACCEL_XOUT_H, 14);
+   40   2              if (pData == NULL)
+   41   2              {
+   42   3                  i--;    // 重试当前样本
+   43   3                  continue;
+   44   3              }
+   45   2              ProcessSensor(pData, &raw);
+   46   2              I2C_DMA_ReleaseReadBuf();
+   47   2              
+   48   2              // 仅校准陀螺仪三轴 (raw[4]=Gyro_X, raw[5]=Gyro_Y, raw[6]=Gyro_Z)
+   49   2              for (axis = 0; axis < 3; axis++)
+   50   2              {
+   51   3                  delta  = raw.raw[axis + 4] - gyro_mean[axis];
+   52   3                  gyro_mean[axis] += delta / (float)(i + 1);
+   53   3                  delta2 = raw.raw[axis + 4] - gyro_mean[axis];
+   54   3                  gyro_M2[axis]   += delta * delta2;
+   55   3              }
+   56   2          }
+   57   1          
+   58   1          // 计算标准差 σ = sqrt(M2 / (n-1))
+C251 COMPILER V5.60.0,  calibrate                                                          02/07/26  00:26:30  PAGE 2   
+
+   59   1          for (axis = 0; axis < 3; axis++)
+   60   1          {
+   61   2              gyro_std[axis] = sqrt(gyro_M2[axis] / (float)(GYRO_CAL_SAMPLES - 1));
+   62   2          }
+   63   1          
+   64   1          // ---- 阶段2: 剔除异常值后重新累加 ----
+   65   1          accepted = 0;
+   66   1          for (i = 0; i < GYRO_CAL_SAMPLES; i++)
+   67   1          {
+   68   2              pData = I2C_DMA_ZeroCopyGetMPU6050(ACCEL_XOUT_H, 14);
+   69   2              if (pData == NULL)
+   70   2              {
+   71   3                  i--;
+   72   3                  continue;
+   73   3              }
+   74   2              ProcessSensor(pData, &raw);
+   75   2              I2C_DMA_ReleaseReadBuf();
+   76   2              
+   77   2              // 检查三轴是否全部在 3σ 范围内
+   78   2              {
+   79   3                  BOOL outlier = FALSE;
+   80   3                  for (axis = 0; axis < 3; axis++)
+   81   3                  {
+   82   4                      delta = raw.raw[axis + 4] - gyro_mean[axis];
+   83   4                      if (delta < 0.0f) delta = -delta;
+   84   4                      if (delta > GYRO_SIGMA_THRESHOLD * gyro_std[axis])
+   85   4                      {
+   86   5                          outlier = TRUE;
+   87   5                          break;
+   88   5                      }
+   89   4                  }
+   90   3                  if (outlier) continue;  // 剔除该样本
+   91   3              }
+   92   2              
+   93   2              // 累加有效样本
+   94   2              for (axis = 0; axis < 3; axis++)
+   95   2              {
+   96   3                  gyro_final_sum[axis]  += (float)raw.raw[axis + 4];
+   97   3                  accel_final_sum[axis] += (float)raw.raw[axis];  // 顺便计算加速度计零偏
+   98   3              }
+   99   2              accepted++;
+  100   2          }
+  101   1          
+  102   1          // ---- 写入校准结果 ----
+  103   1          if (accepted > 0)
+  104   1          {
+  105   2              for (axis = 0; axis < 3; axis++)
+  106   2              {
+  107   3                  g_Calib.gyro_offset[axis]  = gyro_final_sum[axis] / (float)accepted;
+  108   3                  g_Calib.accel_offset[axis] = accel_final_sum[axis] / (float)accepted;
+  109   3                  g_Calib.accel_scale[axis]  = 1.0f;   // 加速度计尺度因子默认1.0
+  110   3                  g_Calib.gyro_temp_k[axis]  = 0.0f;   // 温漂系数暂不标定
+  111   3              }
+  112   2              g_Calib.temp_ref      = 0.0f;            // 参考温度暂不记录
+  113   2              g_Calib.is_calibrated = 1;
+  114   2              return TRUE;
+  115   2          }
+  116   1          
+  117   1          return FALSE;
+  118   1      }
+
+
+Module Information          Static   Overlayable
+------------------------------------------------
+  code size            =       715     ------
+  ecode size           =    ------     ------
+  data size            =    ------     ------
+C251 COMPILER V5.60.0,  calibrate                                                          02/07/26  00:26:30  PAGE 3   
+
+  idata size           =    ------     ------
+  pdata size           =    ------     ------
+  xdata size           =    ------     ------
+  xdata-const size     =    ------     ------
+  edata size           =    ------         86
+  bit size             =    ------          1
+  ebit size            =    ------     ------
+  bitaddressable size  =    ------     ------
+  ebitaddressable size =    ------     ------
+  far data size        =    ------     ------
+  huge data size       =    ------     ------
+  const size           =    ------     ------
+  hconst size          =        48     ------
+End of Module Information.
+
+
+C251 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

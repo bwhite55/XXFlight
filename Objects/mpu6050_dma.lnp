@@ -1,0 +1,15 @@
+".\Objects\main.obj",
+".\Objects\port.obj",
+".\Objects\spi.obj",
+".\Objects\i2c.obj",
+".\Objects\mathlib.obj",
+".\Sources\lib\ai8051u_32_mdu32.lib",
+".\Sources\lib\ai8051u_32_tfpu.lib",
+".\Objects\MahonyAHRS.obj",
+".\Objects\pid.obj",
+".\Objects\calibrate.obj" 
+TO ".\Objects\mpu6050_dma" 
+PRINT(".\Listings\mpu6050_dma.map") CASE DISABLEWARNING (16) 
+REMOVEUNUSED, NOOVERLAY 
+CLASSES (EDATA (0x0-0x7FF), 
+HDATA (0x0-0x7FF)) 

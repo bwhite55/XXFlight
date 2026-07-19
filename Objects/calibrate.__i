@@ -1,0 +1,1 @@
+"Sources\calibrate.c" XSMALL BROWSE INCDIR(.\Sources\inc) DEBUG PRINT(.\Listings\calibrate.lst) TABS (2) OBJECT(.\Objects\calibrate.obj)

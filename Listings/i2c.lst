@@ -1,0 +1,339 @@
+C251 COMPILER V5.60.0,  i2c                                                                02/07/26  00:26:30  PAGE 1   
+
+
+C251 COMPILER V5.60.0, COMPILATION OF MODULE i2c
+OBJECT MODULE PLACED IN .\Objects\i2c.obj
+COMPILER INVOKED BY: C:\Keil_v5\C251\BIN\C251.EXE Sources\i2c.c XSMALL BROWSE INCDIR(.\Sources\inc) DEBUG PRINT(.\Listin
+                    -gs\i2c.lst) TABS(2) OBJECT(.\Objects\i2c.obj) 
+
+stmt  level    source
+
+    1          //<<AICUBE_USER_HEADER_REMARK_BEGIN>>
+    2          ////////////////////////////////////////
+    3          // 在此添加用户文件头说明信息  
+    4          // 文件名称: i2c.c
+    5          // 文件描述: 
+    6          // 文件版本: V1.0
+    7          // 修改记录:
+    8          //   1. (2026-06-27) 创建文件
+    9          ////////////////////////////////////////
+   10          //<<AICUBE_USER_HEADER_REMARK_END>>
+   11          
+   12          
+   13          #include "config.h"
+   14          
+   15          
+   16          //<<AICUBE_USER_INCLUDE_BEGIN>>
+   17          // 在此添加用户头文件包含  
+   18          //<<AICUBE_USER_INCLUDE_END>>
+   19          
+   20          
+   21          //<<AICUBE_USER_GLOBAL_DEFINE_BEGIN>>
+   22          // 在此添加用户全局变量定义、用户宏定义以及函数声明
+   23          uint8_t xdata I2CDMARxBufferA[I2C_DMARXSIZE];
+   24          uint8_t xdata I2CDMARxBufferB[I2C_DMARXSIZE];
+   25          volatile I2C_DmaDoubleBuf_t g_I2cDmaDb = {
+   26              /*.pBuf     = */{ I2CDMARxBufferA, I2CDMARxBufferB },
+   27              /*.dmaIdx   = */0,
+   28              /*.readyIdx = */0,
+   29              /*.dataReady = */FALSE
+   30          };  
+   31          //<<AICUBE_USER_GLOBAL_DEFINE_END>>
+   32          
+   33          
+   34          
+   35          
+   36          ////////////////////////////////////////
+   37          // I2C初始化函数
+   38          // 入口参数: 无
+   39          // 函数返回: 无
+   40          ////////////////////////////////////////
+   41          void I2C_Init(void)
+   42          {
+   43   1          I2C_SwitchP3332();                  //选择I2C数据口: SCL(P3.2), SDA(P3.3)
+   44   1      
+   45   1          I2C_MasterMode();                   //设置I2C为主机模式
+   46   1          I2C_SetClockDivider(23);            //设置I2C为主机模式时钟
+   47   1      
+   48   1          I2C_Enable();                       //使能I2C功能
+   49   1      
+   50   1          DMA_I2C_EnableDMA();                //使能I2C DMA
+   51   1          DMA_I2C_SetDMAAmount(I2C_DMARXSIZE - 1); //使能I2C DMA发送/接收总字节数
+   52   1          DMA_I2C_SetRxAmount(I2C_DMARXSIZE - 1); //设置I2C DMA接收总字节数
+   53   1          DMA_I2C_SetRxAddress(I2CDMARxBufferA); //设置I2C DMA接收缓冲区地址
+   54   1          DMA_I2C_SetInterval(I2C_DMAITV);    //设置I2C DMA发送/接收字节间隔时间（系统时钟）
+   55   1          DMA_I2C_ClearFIFO();                //清空I2C DMA接收FIFO缓冲区
+   56   1          DMA_I2C_ClearRxFlag();              //清除I2C 接收DMA中断标志
+   57   1          DMA_I2C_SetRxBusPriority(2);        //设置总线访问为较高优先级
+   58   1          DMA_I2C_SetRxIntPriority(2);        //设置中断为较高优先级
+C251 COMPILER V5.60.0,  i2c                                                                02/07/26  00:26:30  PAGE 2   
+
+   59   1          DMA_I2C_EnableRxInt();              //使能I2C DMA接收中断
+   60   1          DMA_I2C_EnableRx();                 //使能I2C DMA接收功能
+   61   1      //  DMA_I2C_TriggerRx();                //触发I2C DMA接收
+   62   1      
+   63   1          //<<AICUBE_USER_I2C_INITIAL_BEGIN>>
+   64   1          // 在此添加用户初始化代码  
+   65   1          //<<AICUBE_USER_I2C_INITIAL_END>>
+   66   1      }
+   67          
+   68          ////////////////////////////////////////
+   69          // I2C主机模式等待命令完成
+   70          // 入口参数: 无
+   71          // 函数返回: 无
+   72          ////////////////////////////////////////
+   73          void I2C_MasterWait(void)
+   74          {
+   75   1          while (!I2C_CheckMasterFlag());     //等待完成标志
+   76   1          I2C_ClearMasterFlag();              //清除完成标志
+   77   1          I2C_Idle();                         //恢复IDLE状态
+   78   1      }
+   79          
+   80          ////////////////////////////////////////
+   81          // I2C主机模式发送起始信号
+   82          // 入口参数: 无
+   83          // 函数返回: 无
+   84          ////////////////////////////////////////
+   85          void I2C_MasterStart(void)
+   86          {
+   87   1          I2C_Start();                        //触发主机模式起始命令
+   88   1          I2C_MasterWait();                   //等待命令完成
+   89   1      }
+   90          
+   91          ////////////////////////////////////////
+   92          // I2C主机模式发送停止信号
+   93          // 入口参数: 无
+   94          // 函数返回: 无
+   95          ////////////////////////////////////////
+   96          void I2C_MasterStop(void)
+   97          {
+   98   1          I2C_Stop();                         //触发主机模式停止命令
+   99   1          I2C_MasterWait();                   //等待命令完成
+  100   1      }
+  101          
+  102          ////////////////////////////////////////
+  103          // I2C主机模式发送起始信号+1字节数据
+  104          // 入口参数: dat (待发送的字节数据)
+  105          // 函数返回: 0   (接收的应答信号为ACK)
+  106          //           1   (接收的应答信号为NAK)
+  107          ////////////////////////////////////////
+  108          BOOL I2C_MasterStartSendByte(uint8_t dat)
+  109          {
+  110   1          I2C_WriteData(dat);                 //将数据写入I2C数据寄存器
+  111   1          I2C_StartSendDataRecvACK();         //触发主机模式起始信号+写数据+读取ACK组合命令
+  112   1          I2C_MasterWait();                   //等待命令完成
+  113   1      
+  114   1          return I2C_MasterReadACK();         //读取并返回应答信号
+  115   1      }
+  116          
+  117          ////////////////////////////////////////
+  118          // I2C主机模式发送1字节数据
+  119          // 入口参数: dat (待发送的字节数据)
+  120          // 函数返回: 0   (接收的应答信号为ACK)
+  121          //           1   (接收的应答信号为NAK)
+  122          ////////////////////////////////////////
+  123          BOOL I2C_MasterSendByte(uint8_t dat)
+  124          {
+C251 COMPILER V5.60.0,  i2c                                                                02/07/26  00:26:30  PAGE 3   
+
+  125   1          I2C_WriteData(dat);                 //将数据写入I2C数据寄存器
+  126   1          I2C_SendDataRecvACK();              //触发主机模式写数据+读取ACK组合命令
+  127   1          I2C_MasterWait();                   //等待命令完成
+  128   1      
+  129   1          return I2C_MasterReadACK();         //读取并返回应答信号
+  130   1      }
+  131          
+  132          ////////////////////////////////////////
+  133          // I2C主机模式接收1字节数据
+  134          // 入口参数: ack (待发送的应答信号)
+  135          // 函数返回:     (接收的字节数据)
+  136          ////////////////////////////////////////
+  137          uint8_t I2C_MasterReadByte(BOOL ack)
+  138          {
+  139   1          uint8_t dat;
+  140   1      
+  141   1          if (!ack)
+  142   1              I2C_RecvDataSendACK();          //触发主机模式读数据+返回ACK命令
+  143   1          else
+  144   1              I2C_RecvDataSendNAK();          //触发主机模式读数据+返回NAK命令
+  145   1          I2C_MasterWait();                   //等待命令完成
+  146   1          dat = I2C_ReadData();               //读取接收的数据
+  147   1      
+  148   1          return dat;                         //返回接收的数据
+  149   1      }
+  150          
+  151          ////////////////////////////////////////
+  152          // I2C主机模式DMA方式发送数据
+  153          // 入口参数: cnt (DMA发送数据数量)
+  154          // 函数返回: 无
+  155          ////////////////////////////////////////
+  156          void I2C_DMA_MasterTriggerSend(uint16_t cnt)
+  157          {
+  158   1          DMA_I2C_DisableDMA();               //写DMA触发命令前须先关闭DMA
+  159   1          I2C_StartSendDataRecvACK();         //I2C DMA发送数据必须使用09H命令
+  160   1          DMA_I2C_EnableDMA();                //发送DMA命令前，先使能I2C DMA功能
+  161   1      
+  162   1          DMA_I2C_SetDMAAmount(cnt - 1);      //使能I2C DMA发送/接收总字节数
+  163   1          DMA_I2C_SetTxAmount(cnt - 1);       //设置I2C DMA发送总字节数
+  164   1          DMA_I2C_ClearTxFlag();              //清除I2C 发送DMA中断标志
+  165   1          DMA_I2C_TriggerTx();                //触发I2C DMA发送
+  166   1      }
+  167          
+  168          ////////////////////////////////////////
+  169          // I2C主机模式DMA方式读取数据
+  170          // 入口参数: cnt (DMA读取数据数量)
+  171          // 函数返回: 无
+  172          ////////////////////////////////////////
+  173          void I2C_DMA_MasterTriggerRead(uint16_t cnt)
+  174          {
+  175   1          DMA_I2C_DisableDMA();               //写DMA触发命令前须先关闭比DMA
+  176   1          I2C_MasterSetACK();                 //(重要！！！需要先设置好主机读取数据后的ACK�
+             -�号)
+  177   1          I2C_RecvDataSendACK();              //I2C DMA接收数据必须使用11H命令
+  178   1          DMA_I2C_EnableDMA();                //发送DMA命令前，先使能I2C DMA功能
+  179   1      
+  180   1          DMA_I2C_SetRxAddress(g_I2cDmaDb.pBuf[g_I2cDmaDb.dmaIdx]); //设置I2C DMA接收缓冲区地址
+  181   1      
+  182   1          DMA_I2C_SetDMAAmount(cnt - 1);      //使能I2C DMA发送/接收总字节数
+  183   1          DMA_I2C_SetRxAmount(cnt - 1);       //设置I2C DMA接收总字节数
+  184   1          DMA_I2C_ClearRxFlag();              //清除I2C 接收DMA中断标志
+  185   1          DMA_I2C_TriggerRx();                //触发I2C DMA接收
+  186   1      }
+  187          
+  188          
+  189          ////////////////////////////////////////
+C251 COMPILER V5.60.0,  i2c                                                                02/07/26  00:26:30  PAGE 4   
+
+  190          // I2C接收DMA中断服务程序
+  191          // 入口参数: 无
+  192          // 函数返回: 无
+  193          ////////////////////////////////////////
+  194          void DMA_I2CRX_ISR(void) interrupt DMA_I2CR_VECTOR
+  195          {
+  196   1          if (DMA_I2C_CheckRxFlag())
+  197   1          {
+  198   2              g_I2cDmaDb.readyIdx  = g_I2cDmaDb.dmaIdx;   // 刚写完的就是就绪缓冲
+  199   2              g_I2cDmaDb.dmaIdx   ^= 1;                    // 异或：同为0，异为1；切换到另一个�
+             -�冲区供下次使用
+  200   2              g_I2cDmaDb.dataReady = TRUE;
+  201   2              DMA_I2C_ClearRxFlag();
+  202   2          }
+  203   1      }
+  204          
+  205          
+  206          //<<AICUBE_USER_FUNCTION_IMPLEMENT_BEGIN>>
+  207          // 在此添加用户函数实现代码
+  208          void mpu6050_init(void)
+  209          {
+  210   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址
+  211   1          I2C_MasterSendByte(PWR_MGMT_1); // 选择电源管理寄存器
+  212   1          I2C_MasterSendByte(0x80);   // 复位MPU6050
+  213   1          I2C_MasterStop(); // 停止I2C通信
+  214   1          delay_ms(100); // 等待复位完成
+  215   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址 
+  216   1          I2C_MasterSendByte(PWR_MGMT_1); // 选择电源管理寄存器
+  217   1          I2C_MasterSendByte(0x01);   // 设置时钟源为PLL X轴陀螺仪
+  218   1          I2C_MasterStop(); // 停止I2C通信
+  219   1          delay_ms(10); // 等待设置完成
+  220   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址
+  221   1          I2C_MasterSendByte(CONFIG); // 选择配置寄存器
+  222   1          I2C_MasterSendByte(0x03);   // 设置低通滤波,带宽为42Hz
+  223   1          I2C_MasterStop(); // 停止I2C通信
+  224   1          delay_ms(10); // 等待设置完成
+  225   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址
+  226   1          I2C_MasterSendByte(GYRO_CONFIG); // 选择陀螺仪配置寄存器
+  227   1          I2C_MasterSendByte(0x10);   // 设置陀螺仪量程为1000度/秒
+  228   1          I2C_MasterStop(); // 停止I2C通信
+  229   1          delay_ms(10); // 等待设置完成
+  230   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址
+  231   1          I2C_MasterSendByte(ACCEL_CONFIG); // 选择加速度计配置寄存器
+  232   1          I2C_MasterSendByte(0x10);   // 设置加速度计量为8g
+  233   1          I2C_MasterStop(); // 停止I2C通信
+  234   1          delay_ms(10); // 等待设置完成
+  235   1          I2C_MasterStartSendByte(I2C_SLAW); // 发送从机写地址
+  236   1          I2C_MasterSendByte(SMPLRT_DIV); // 选择采样率分频寄存器
+  237   1          I2C_MasterSendByte(0x00);   // 设置采样率为1kHz
+  238   1          I2C_MasterStop(); // 停止I2C通信
+  239   1          delay_ms(10); // 等待设置完成
+  240   1      }
+  241          
+  242          uint8_t xdata *I2C_DMA_ZeroCopyGetMPU6050(uint8_t reg, uint8_t size)
+  243          {
+  244   1          // 如果上一帧数据尚未被释放，则不能发起新的读取
+  245   1          if (g_I2cDmaDb.dataReady == TRUE) return NULL;
+*** WARNING C151 IN LINE 245 OF Sources\i2c.c: pointer truncation: 'far' to 'xdata'
+  246   1      
+  247   1          while (I2C_CheckMasterBusy());
+  248   1          I2C_ClearMasterFlag();
+  249   1      
+  250   1          DMA_I2C_DisableDMA();
+  251   1          I2C_MasterStartSendByte(I2C_SLAW);
+  252   1          I2C_MasterSendByte(reg);
+  253   1          I2C_MasterStartSendByte(I2C_SLAR);
+C251 COMPILER V5.60.0,  i2c                                                                02/07/26  00:26:30  PAGE 5   
+
+  254   1          /*
+  255   1          if (size > 1)
+  256   1          {
+  257   1              
+  258   1              // DMA 读取前 size-1 字节（全部回复 ACK）
+  259   1              I2C_DMA_MasterTriggerRead(size - 1);
+  260   1              while (g_I2cDmaDb.dataReady == FALSE);
+  261   1      
+  262   1              // 手动读取最后一个字节，回复 NAK（I2C 协议规范）
+  263   1              g_I2cDmaDb.pBuf[g_I2cDmaDb.readyIdx][size - 1] = I2C_MasterReadByte(1);
+  264   1              
+  265   1              I2C_DMA_MasterTriggerRead(size); // 触发 DMA 读取最后一个字节，回复 NAK
+  266   1              while (g_I2cDmaDb.dataReady == FALSE);
+  267   1          }
+  268   1          else
+  269   1          {
+  270   1              // 单字节场景：不使用 DMA，直接手动读取
+  271   1              g_I2cDmaDb.pBuf[g_I2cDmaDb.dmaIdx][0] = I2C_MasterReadByte(1);
+  272   1              g_I2cDmaDb.readyIdx = g_I2cDmaDb.dmaIdx;
+  273   1              g_I2cDmaDb.dataReady = TRUE;
+  274   1          }
+  275   1          */
+  276   1          // DMA 读取 size 字节（硬件自动管理 ACK/NAK，最后一字节自动发 NAK）
+  277   1          I2C_DMA_MasterTriggerRead(size);
+  278   1          while (g_I2cDmaDb.dataReady == FALSE);
+  279   1          // 发送 STOP 条件，释放 I2C 总线（AI8051U 硬件不会在 DMA 完成后自动产生 STOP）
+  280   1          I2C_MasterStop();
+  281   1      
+  282   1          return g_I2cDmaDb.pBuf[g_I2cDmaDb.readyIdx];
+  283   1      }
+  284          
+  285          ////////////////////////////////////////
+  286          // 释放零拷贝缓冲区（处理完数据后必须调用）
+  287          ////////////////////////////////////////
+  288          void I2C_DMA_ReleaseReadBuf(void)
+  289          {
+  290   1          g_I2cDmaDb.dataReady = FALSE; // 单字节赋值，原子操作
+  291   1      }
+  292          //<<AICUBE_USER_FUNCTION_IMPLEMENT_END>>
+  293          
+  294          
+
+
+Module Information          Static   Overlayable
+------------------------------------------------
+  code size            =      1019     ------
+  ecode size           =    ------     ------
+  data size            =    ------     ------
+  idata size           =    ------     ------
+  pdata size           =    ------     ------
+  xdata size           =        32     ------
+  xdata-const size     =    ------     ------
+  edata size           =         7     ------
+  bit size             =    ------          1
+  ebit size            =    ------     ------
+  bitaddressable size  =    ------     ------
+  ebitaddressable size =    ------     ------
+  far data size        =    ------     ------
+  huge data size       =    ------     ------
+  const size           =    ------     ------
+  hconst size          =        11     ------
+End of Module Information.
+
+
+C251 COMPILATION COMPLETE.  1 WARNING(S),  0 ERROR(S)

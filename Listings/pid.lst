@@ -1,0 +1,242 @@
+C251 COMPILER V5.60.0,  pid                                                                02/07/26  00:26:30  PAGE 1   
+
+
+C251 COMPILER V5.60.0, COMPILATION OF MODULE pid
+OBJECT MODULE PLACED IN .\Objects\pid.obj
+COMPILER INVOKED BY: C:\Keil_v5\C251\BIN\C251.EXE Sources\pid.c XSMALL BROWSE INCDIR(.\Sources\inc) DEBUG PRINT(.\Listin
+                    -gs\pid.lst) TABS(2) OBJECT(.\Objects\pid.obj) 
+
+stmt  level    source
+
+    1          #include "config.h"
+    2          
+    3          //-----------------------------------------------------------------------------
+    4          // 注: g_RealData 的 extern 声明及 MPU6050_Data_t 类型定义已移至 config.h
+    5          //-----------------------------------------------------------------------------
+    6          
+    7          
+    8          //=============================================================================
+    9          // 全局状态变量定义
+   10          //=============================================================================
+   11          OuterPidState_t g_outerPid;             // 外环状态
+   12          InnerPidState_t g_innerPid;             // 内环状态
+   13          float g_CtrlOutput[3];                  // 归一化输出 [Roll, Pitch, Yaw]
+   14          
+   15          //=============================================================================
+   16          // 内部辅助：四元数乘法  (标量在前惯用系)
+   17          //   result = q1 ⊗ q2
+   18          //=============================================================================
+   19          static void QuatMultiply(const float q1[4], const float q2[4], float result[4])
+   20          {
+   21   1          result[0] = q1[0]*q2[0] - q1[1]*q2[1] - q1[2]*q2[2] - q1[3]*q2[3];
+   22   1          result[1] = q1[0]*q2[1] + q1[1]*q2[0] + q1[2]*q2[3] - q1[3]*q2[2];
+   23   1          result[2] = q1[0]*q2[2] - q1[1]*q2[3] + q1[2]*q2[0] + q1[3]*q2[1];
+   24   1          result[3] = q1[0]*q2[3] + q1[1]*q2[2] - q1[2]*q2[1] + q1[3]*q2[0];
+   25   1      }
+   26          
+   27          //=============================================================================
+   28          // 内部辅助：限幅
+   29          //=============================================================================
+   30          static float _clamp(float val, float lo, float hi)
+   31          {
+   32   1          if (val < lo) return lo;
+   33   1          if (val > hi) return hi;
+   34   1          return val;
+   35   1      }
+   36          
+   37          //=============================================================================
+   38          // CascadePID_Init
+   39          // 功能: 清零所有 PID 状态，设定默认期望姿态为水平
+   40          //=============================================================================
+   41          void CascadePID_Init(void)
+   42          {
+   43   1          uint8_t i;
+   44   1      
+   45   1          // 清零外环状态
+   46   1          for (i = 0; i < 3; i++) {
+   47   2              g_outerPid.integral[i]    = 0.0f;
+   48   2              g_outerPid.prev_error[i]  = 0.0f;
+   49   2          }
+   50   1      
+   51   1          // 清零内环状态
+   52   1          for (i = 0; i < 3; i++) {
+   53   2              g_innerPid.integral[i]      = 0.0f;
+   54   2              g_innerPid.prev_error[i]    = 0.0f;
+   55   2              g_innerPid.d_filtered[i]    = 0.0f;
+   56   2          }
+   57   1      
+   58   1          // 清零输出
+C251 COMPILER V5.60.0,  pid                                                                02/07/26  00:26:30  PAGE 2   
+
+   59   1          for (i = 0; i < 3; i++) {
+   60   2              g_CtrlOutput[i] = 0.0f;
+   61   2          }
+   62   1      
+   63   1          // 默认期望姿态: 水平悬停 (单位四元数)
+   64   1          q_desired[0] = 1.0f;
+   65   1          q_desired[1] = 0.0f;
+   66   1          q_desired[2] = 0.0f;
+   67   1          q_desired[3] = 0.0f;
+   68   1      }
+   69          
+   70          //=============================================================================
+   71          // CascadePID_Update
+   72          // 功能: 执行一次完整串级 PID 运算，结果写入 g_CtrlOutput[3]
+   73          //
+   74          // 流程:
+   75          //   期望姿态        外环PID                 内环PID+PT1滤波
+   76          //   q_desired  ──→  角度误差 → 期望角速度  ──→  角速度误差 → 归一化输�
+             -��
+   77          //        ↑                                    ↑
+   78          //   q_current(当前姿态)                  g_RealData.gyro(实测角速度)
+   79          //=============================================================================
+   80          void CascadePID_Update(void)
+   81          {
+   82   1          uint8_t i;
+   83   1          float q_error[4];               // 误差四元数: q_desired ⊗ q_current^(-1)
+   84   1          float q_conj[4];                // q_current 的共轭
+   85   1          float angle_err[3];             // 角度误差 (rad)
+   86   1          float desired_rate[3];          // 外环输出的期望角速度 (rad/s)
+   87   1          float rate_err[3];              // 内环角速度误差 (rad/s)
+   88   1          float dt = PID_CONTROL_DT;      // 控制周期
+   89   1          float lpf_alpha;                // PT1 滤波系数: dt / (T + dt)
+   90   1          float s;                        // 符号: sign(q_error[0])
+   91   1          float P, D;                     // 临时变量: 比例项、微分项
+   92   1          // ---- PT1 滤波系数预计算 ----
+   93   1          lpf_alpha = dt / (INNER_D_LPF_TC + dt);
+   94   1      
+   95   1          //===================================================================
+   96   1          // Step 1: 四元数误差计算
+   97   1          //   q_error = q_desired ⊗ q_current^(-1)
+   98   1          //   其中 q_current^(-1) = [w, -x, -y, -z] (单位四元数的共轭)
+   99   1          //===================================================================
+  100   1          q_conj[0] =  q_current[0];
+  101   1          q_conj[1] = -q_current[1];
+  102   1          q_conj[2] = -q_current[2];
+  103   1          q_conj[3] = -q_current[3];
+  104   1          QuatMultiply(q_desired, q_conj, q_error);
+  105   1      
+  106   1          // 归一化 q_error (防止数值漂移)
+  107   1          {
+  108   2              float norm = sqrt(q_error[0]*q_error[0] + q_error[1]*q_error[1] +
+  109   2                                 q_error[2]*q_error[2] + q_error[3]*q_error[3]);
+  110   2              if (norm > 1e-10f) {
+  111   3                  float inv_norm = 1.0f / norm;
+  112   3                  q_error[0] *= inv_norm;
+  113   3                  q_error[1] *= inv_norm;
+  114   3                  q_error[2] *= inv_norm;
+  115   3                  q_error[3] *= inv_norm;
+  116   3              }
+  117   2          }
+  118   1      
+  119   1          // 从误差四元数提取角度误差
+  120   1          //   角度误差 ≈ 2 * sign(w) * [x, y, z]
+  121   1          //   sign(w) 保证了当误差 > 180° 时取短弧方向
+  122   1          s = (q_error[0] >= 0.0f) ? 1.0f : -1.0f;
+  123   1          angle_err[0] = 2.0f * s * q_error[1];
+C251 COMPILER V5.60.0,  pid                                                                02/07/26  00:26:30  PAGE 3   
+
+  124   1          angle_err[1] = 2.0f * s * q_error[2];
+  125   1          angle_err[2] = 2.0f * s * q_error[3];
+  126   1      
+  127   1          // 限幅到 [-π, π], 防止大角度缠绕
+  128   1          for (i = 0; i < 3; i++) {
+  129   2              if (angle_err[i] > (float)M_PI) angle_err[i] = (float)M_PI;
+  130   2              if (angle_err[i] < -(float)M_PI) angle_err[i] = -(float)M_PI;
+  131   2          }
+  132   1      
+  133   1          //===================================================================
+  134   1          // Step 2: 外环 PID — 角度误差 → 期望角速度 (rad/s)
+  135   1          //===================================================================
+  136   1          for (i = 0; i < 3; i++) {
+  137   2              // 比例项
+  138   2              P = Kp_outer * angle_err[i];
+  139   2      
+  140   2              // 积分项
+  141   2              g_outerPid.integral[i] += Ki_outer * angle_err[i] * dt;
+  142   2              g_outerPid.integral[i]  = _clamp(g_outerPid.integral[i],-OUTER_INTEGRAL_LIMIT,OUTER_INTEGRAL_LIMI
+             -T);
+  143   2      
+  144   2              // 微分项 (外环不加 PT1 滤波)
+  145   2              D = 0.0f;
+  146   2              if (Kd_outer > 0.0f) {
+  147   3                  D = Kd_outer * (angle_err[i] - g_outerPid.prev_error[i]) / dt;
+  148   3              }
+  149   2      
+  150   2              // 合成输出
+  151   2              desired_rate[i] = P + g_outerPid.integral[i] + D;
+  152   2      
+  153   2              // 保存本次误差供下次微分使用
+  154   2              g_outerPid.prev_error[i] = angle_err[i];
+  155   2          }
+  156   1      
+  157   1          //===================================================================
+  158   1          // Step 3: 内环角速度误差
+  159   1          //   rate_err = desired_rate - g_RealData.gyro
+  160   1          //===================================================================
+  161   1          for (i = 0; i < 3; i++) {
+  162   2              rate_err[i] = desired_rate[i] - g_RealData.gyro[i];
+  163   2          }
+  164   1      
+  165   1          //===================================================================
+  166   1          // Step 4: 内环 PID — 角速度误差 → 归一化输出 [-1, 1]
+  167   1          //         D 项经 PT1 低通滤波
+  168   1          //===================================================================
+  169   1          for (i = 0; i < 3; i++) {
+  170   2              // 比例项
+  171   2              P = Kp_inner * rate_err[i];
+  172   2      
+  173   2              // 积分项
+  174   2              g_innerPid.integral[i] += Ki_inner * rate_err[i] * dt;
+  175   2              g_innerPid.integral[i]  = _clamp(g_innerPid.integral[i],
+  176   2                                                -INNER_INTEGRAL_LIMIT,
+  177   2                                                 INNER_INTEGRAL_LIMIT);
+  178   2      
+  179   2              // 微分项 (原始 D) → PT1 低通滤波
+  180   2              if (Kd_inner > 0.0f) {
+  181   3                  float raw_D = Kd_inner * (rate_err[i] - g_innerPid.prev_error[i]) / dt;
+  182   3                  // PT1: y[k] = y[k-1] + α · (x[k] - y[k-1])
+  183   3                  g_innerPid.d_filtered[i] += lpf_alpha * (raw_D - g_innerPid.d_filtered[i]);
+  184   3              } else {
+  185   3                  g_innerPid.d_filtered[i] = 0.0f;
+  186   3              }
+  187   2      
+  188   2              // 合成输出并限幅
+C251 COMPILER V5.60.0,  pid                                                                02/07/26  00:26:30  PAGE 4   
+
+  189   2              g_CtrlOutput[i] = P + g_innerPid.integral[i] + g_innerPid.d_filtered[i];
+  190   2              g_CtrlOutput[i] = _clamp(g_CtrlOutput[i], -1.0f, 1.0f);
+  191   2      
+  192   2              // 保存本次误差供下次微分使用
+  193   2              g_innerPid.prev_error[i] = rate_err[i];
+  194   2          }
+  195   1      }
+  196          
+  197          
+  198          
+  199          
+  200          
+
+
+Module Information          Static   Overlayable
+------------------------------------------------
+  code size            =      1352     ------
+  ecode size           =    ------     ------
+  data size            =    ------     ------
+  idata size           =    ------     ------
+  pdata size           =    ------     ------
+  xdata size           =    ------     ------
+  xdata-const size     =    ------     ------
+  edata size           =        72         80
+  bit size             =    ------     ------
+  ebit size            =    ------     ------
+  bitaddressable size  =    ------     ------
+  ebitaddressable size =    ------     ------
+  far data size        =    ------     ------
+  huge data size       =    ------     ------
+  const size           =    ------     ------
+  hconst size          =    ------     ------
+End of Module Information.
+
+
+C251 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)
